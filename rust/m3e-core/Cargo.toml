@@ -16,3 +16,8 @@ serde_json = "1"
 opt-level = "s"
 lto = true
 strip = true
+
+# The bundled wasm-opt predates the bulk-memory instructions emitted by recent Rust/LLVM.
+# Disabling it keeps the build reproducible; the WASM is already small for this core.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
