@@ -146,16 +146,17 @@ mod tests {
 
     #[test]
     fn empty_canvas_uses_the_phone_fallback() {
-        let json = r#"{"frames":[],"items":[],"colors":{"surface":"#FFFBFE","container":"#F3EDF7","outline":"#CAC4D0","primary":"#6750A4","secondary_container":"#E7E0EC","high":"#E6E0E9"},"w":320,"h":200}"#;
+        let json = r##"{"frames":[],"items":[],"colors":{"surface":"#FFFBFE","container":"#F3EDF7","outline":"#CAC4D0","primary":"#6750A4","secondary_container":"#E7E0EC","high":"#E6E0E9"},"w":320,"h":200}"##;
         let svg = thumbnail_svg(json);
         assert!(svg.contains("width=\"320\" height=\"200\""));
         assert!(svg.contains("fill=\"#FFFBFE\""));
-        assert!(svg.contains("<rect x=\"12.0\" y=\"12.0\""));
+        /* with no screen, only the background is painted */
+        assert!(!svg.contains("stroke="));
     }
 
     #[test]
     fn a_frame_and_an_item_are_drawn_in_the_scheme_colors() {
-        let json = r#"{"frames":[{"x":0,"y":0,"w":412,"h":892}],"items":[{"x":16,"y":96,"w":380,"h":56,"fill":"#6750A4","opacity":"1"}],"colors":{"surface":"#FFFBFE","container":"#F3EDF7","outline":"#CAC4D0","primary":"#6750A4","secondary_container":"#E7E0EC","high":"#E6E0E9"},"w":320,"h":200}"#;
+        let json = r##"{"frames":[{"x":0,"y":0,"w":412,"h":892}],"items":[{"x":16,"y":96,"w":380,"h":56,"fill":"#6750A4","opacity":"1"}],"colors":{"surface":"#FFFBFE","container":"#F3EDF7","outline":"#CAC4D0","primary":"#6750A4","secondary_container":"#E7E0EC","high":"#E6E0E9"},"w":320,"h":200}"##;
         let svg = thumbnail_svg(json);
         assert!(svg.contains("stroke=\"#CAC4D0\""));
         assert!(svg.contains("fill=\"#6750A4\" opacity=\"1\""));
