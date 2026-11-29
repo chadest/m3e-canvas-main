@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { LoadingPage } from "@/components/LoadingPage";
 import { PwaManager } from "@/components/PwaManager";
 import { isLang, setGlobalLang, type Lang } from "@/lib/i18n";
+import { initThumbnailWasm } from "@/lib/wasmThumbnail";
 
 const loadEditor = () => import("../Editor");
 if (typeof window !== "undefined") void loadEditor();
@@ -28,6 +29,9 @@ export default function StudioPage() {
   const [phase, setPhase] = useState<"loading" | "fading" | "done">("loading");
   const [editorReady, setEditorReady] = useState(false);
   const [shimmerDone, setShimmerDone] = useState(false);
+  useEffect(() => {
+    void initThumbnailWasm();
+  }, []);
   useEffect(() => {
     const initialLang = initialLanguage();
     document.documentElement.lang = initialLang;

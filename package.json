@@ -12,6 +12,8 @@
     "start": "npx serve out",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
+    "build:wasm": "wasm-pack build rust/m3e-core --target web --out-dir ../../lib/wasm/pkg --release",
+    "test:rust": "cargo test --manifest-path rust/m3e-core/Cargo.toml",
     "package:win": "electron-builder --win --x64 --publish never"
   },
   "build": {

@@ -1,6 +1,8 @@
 import { Doc, Frame, Group, Item, KIND_SPEC, Kind, Palette, PHONE_H, PHONE_MARGIN, PHONE_W, makeItem, normalizeTheme, paletteOf, uid, layoutOf } from "./tokens";
 import { isProject } from "./project";
 import { getLang, t } from "./i18n";
+import type { ThumbnailInput } from "./thumbnailCore";
+import { thumbnailSvg } from "./wasmThumbnail";
 
 /* The projects library: every sketch the author keeps, stored in this browser.
  * A saved project wraps the document the editor already reads and writes — the
@@ -300,49 +302,35 @@ export function templateDoc(key: TemplateKey): Doc {
  *  shape in the scheme's own colors. Drawn from the document, so it survives a reload. */
 export function projectThumbnail(doc: Doc, w = 320, h = 200): string {
   const p = docPalette(doc);
-  const pad = 12;
-  /* the world the screens live in */
-  let l = Infinity, r = -Infinity, t2 = Infinity, b = -Infinity;
-  for (const f of doc.frames) {
-    const fw = f.w ?? PHONE_W;
-    const fh = f.h ?? PHONE_H;
-    l = Math.min(l, f.x);
-    t2 = Math.min(t2, f.y);
-    r = Math.max(r, f.x + fw);
-    b = Math.max(b, f.y + fh);
-  }
-  if (!Number.isFinite(l)) {
-    l = 0; r = PHONE_W; t2 = 0; b = PHONE_H;
-  }
-  const worldW = Math.max(1, r - l);
-  const worldH = Math.max(1, b - t2);
-  const scale = Math.min((w - pad * 2) / worldW, (h - pad * 2) / worldH);
-  const ox = (w - worldW * scale) / 2;
-  const oy = (h - worldH * scale) / 2;
-  const X = (x: number) => (x - l) * scale + ox;
-  const Y = (y: number) => (y - t2) * scale + oy;
-
   /** the color a part reads as, from what it does on the screen */
   const tone = (kind: Kind): string => {
     if (kind === "button" || kind === "fab" || kind === "extendedFab" || kind === "splitButton" || kind === "iconButton" || kind === "chart") return p.primary;
     if (kind === "switch" || kind === "chip" || kind === "checkbox" || kind === "radio" || kind === "slider" || kind === "avatar") return p.secondaryContainer;
     return p.surfaceContainerHigh;
   };
-
-  const parts: string[] = [];
-  for (const f of doc.frames) {
-    const fw = (f.w ?? PHONE_W) * scale;
-    const fh = (f.h ?? PHONE_H) * scale;
-    parts.push(`<rect x="${X(f.x).toFixed(1)}" y="${Y(f.y).toFixed(1)}" width="${Math.max(2, fw).toFixed(1)}" height="${Math.max(2, fh).toFixed(1)}" rx="${Math.min(12, fw / 8).toFixed(1)}" fill="${p.surfaceContainer}" stroke="${p.outlineVariant}" stroke-width="1"/>`);
-  }
   const widths: Record<string, number> = {};
-  for (const g of doc.groups)
-    for (const pl of layoutOf(g, widths)) {
-      const wpx = Math.max(2, pl.w * scale);
-      const hpx = Math.max(2, pl.h * scale);
-      const fill = tone(pl.item.kind);
-      parts.push(`<rect x="${X(pl.x).toFixed(1)}" y="${Y(pl.y).toFixed(1)}" width="${wpx.toFixed(1)}" height="${hpx.toFixed(1)}" rx="${Math.min(4, hpx / 2).toFixed(1)}" fill="${fill}" opacity="${pl.item.kind === "text" ? 0.55 : 1}"/>`);
-    }
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img"><rect width="${w}" height="${h}" fill="${p.surface}"/>${parts.join("")}</svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  const input: ThumbnailInput = {
+    frames: doc.frames.map((f) => ({ x: f.x, y: f.y, w: f.w ?? PHONE_W, h: f.h ?? PHONE_H })),
+    items: doc.groups.flatMap((g) =>
+      layoutOf(g, widths).map((pl) => ({
+        x: pl.x,
+        y: pl.y,
+        w: pl.w,
+        h: pl.h,
+        fill: tone(pl.item.kind),
+        opacity: pl.item.kind === "text" ? "0.55" : "1",
+      })),
+    ),
+    colors: {
+      surface: p.surface,
+      container: p.surfaceContainer,
+      outline: p.outlineVariant,
+      primary: p.primary,
+      secondaryContainer: p.secondaryContainer,
+      high: p.surfaceContainerHigh,
+    },
+    w,
+    h,
+  };
+  return `data:image/svg+xml;utf8,${encodeURIComponent(thumbnailSvg(input))}`;
 }

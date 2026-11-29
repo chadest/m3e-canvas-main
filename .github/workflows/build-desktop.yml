@@ -19,6 +19,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: latest
+
+      - name: Build the Rust compute core
+        run: npm run build:wasm
+
       - uses: actions/setup-node@v7
         with:
           node-version: 22
