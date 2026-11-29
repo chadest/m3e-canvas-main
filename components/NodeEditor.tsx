@@ -329,8 +329,10 @@ export const NodeEditor: React.FC<Props> = ({ logic, onChange, p, widgets, frame
           {graph.nodes.map((node) => {
             const def = PORTS[node.type];
             const selected = selectedNode === node.id;
+            const portRows = Math.max(def.inputs.length, def.outputs.length, 1);
+            const nodeHeight = PORT_TOP + (portRows - 1) * PORT_STEP + 20;
             return (
-              <div key={node.id} className="logic-node" style={{ position: "absolute", left: node.x, top: node.y, width: NODE_W, borderRadius: 16, border: `1px solid ${selected ? pal.primary : pal.outlineVariant}`, background: pal.surfaceContainer, color: pal.onSurface, boxShadow: selected ? `0 4px 16px ${pal.primaryContainer}` : "0 2px 8px rgba(0,0,0,0.12)", overflow: "visible" }}
+              <div key={node.id} className="logic-node" style={{ position: "absolute", left: node.x, top: node.y, width: NODE_W, height: nodeHeight, borderRadius: 16, border: `1px solid ${selected ? pal.primary : pal.outlineVariant}`, background: pal.surfaceContainer, color: pal.onSurface, boxShadow: selected ? `0 4px 16px ${pal.primaryContainer}` : "0 2px 8px rgba(0,0,0,0.12)", overflow: "visible" }}
                 onPointerDown={(e) => {
                   if (toolMode === "pan") return;
                   e.stopPropagation();

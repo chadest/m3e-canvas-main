@@ -9,6 +9,8 @@ const nextConfig: NextConfig = {
   trailingSlash: true,
   images: { unoptimized: true },
   devIndicators: false,
+  /* CI must never stop at an interactive security reminder mid-build. */
+  experimental: { agentUpgrade: process.env.CI ? false : "security" },
 };
 
 export default nextConfig;
