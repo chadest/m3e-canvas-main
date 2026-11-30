@@ -406,7 +406,7 @@ pub fn plan_logic(graph_json: &str, event_json: &str, variables_json: &str) -> S
         }));
         for wire in graph.connections.iter().filter(|w| w.from == node.id && w.from_port == outgoing) {
             let next_port = if wire.to_port == "value" { "value" } else { "next" };
-            queue.push((wire.to.clone(), next_port.to_string(), value.clone()));
+            queue.push_back((wire.to.clone(), next_port.to_string(), value.clone()));
         }
     }
     serde_json::to_string(&steps).unwrap_or_else(|_| "[]".into())
