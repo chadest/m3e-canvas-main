@@ -1,3 +1,4 @@
+import { planLogic } from "./wasmLogic";
 /* App & UI Event Logic — a small, framework-agnostic event graph attached to a design.
  * The editor draws it with Bézier wires; Preview runs it against the live widgets. Nothing here
  * knows about hardware pins, setup()/loop() or C++: a graph is events, state and UI actions. */
@@ -212,84 +213,24 @@ const TRIGGER_EVENT: Record<string, LogicEventType> = {
 /** Walks every wire reachable from the triggers that match the event. Returns the steps taken,
  *  which the Preview debugger pill shows. The runtime never mutates the graph itself. */
 export async function executeLogicGraph(graph: LogicGraph, event: LogicEvent, ctx: LogicContext): Promise<LogicStep[]> {
-  const steps: LogicStep[] = [];
-  const starts = graph.nodes.filter((node) => {
-    const wanted = TRIGGER_EVENT[node.type];
-    if (wanted !== event.type) return false;
-    const target = String(node.state.widgetId ?? node.state.frameId ?? "");
-    return !target || target === event.widgetId || target === event.frameId;
-  });
-  const visited = new Set<string>();
-  const queue: { nodeId: string; port: string; value?: StateValue }[] = starts.map((node) => ({ nodeId: node.id, port: "next", value: event.value }));
-
-  while (queue.length) {
-    const { nodeId, port, value } = queue.shift()!;
-    const node = graph.nodes.find((n) => n.id === nodeId);
-    if (!node || visited.has(`${node.id}:${port}`)) continue;
-    visited.add(`${node.id}:${port}`);
-    let outgoing = port === "value" ? "value" : "next";
-    let detail = "";
-
-    switch (node.type) {
-      case "onTap":
-      case "onScreenLoad":
-      case "onMediaComplete":
-        detail = `${node.type} → ${port}`;
+  /* Rust (or the TypeScript reference core) plans the walk; this function only applies effects. */
+  const steps = planLogic(graph, event, ctx.variables);
+  for (const step of steps) {
+    const action = step.action;
+    switch (action.kind) {
+      case "setVariable": ctx.setVariable(action.id, action.value); break;
+      case "wait": if (ctx.wait) await ctx.wait(action.ms); break;
+      case "navigate": ctx.navigate(action.target, action.transition); break;
+      case "feedback":
+        if (action.dialog) ctx.dialog(action.message);
+        else ctx.snackbar(action.message);
         break;
-      case "onValueChange":
-        detail = `value ${String(value ?? "")}`;
-        break;
-      case "ifCondition": {
-        const variable = variableName(graph, String(node.state.variableId ?? ""));
-        const left = value ?? ctx.variables[variable] ?? "";
-        const result = compare(left, String(node.state.op ?? "=="), String(node.state.compare ?? ""));
-        outgoing = result ? "true" : "false";
-        detail = `${variable} ${node.state.op} ${node.state.compare} → ${outgoing}`;
-        break;
-      }
-      case "setVariable": {
-        const id = String(node.state.variableId ?? "");
-        const variable = graph.variables.find((v) => v.id === id);
-        let next: StateValue = String(node.state.value ?? "");
-        if (node.state.action === "toggle") next = !Boolean(ctx.variables[id]);
-        else if (node.state.action === "increment") next = Number(ctx.variables[id] ?? 0) + 1;
-        else if (node.state.action === "decrement") next = Number(ctx.variables[id] ?? 0) - 1;
-        else if (variable) next = coerce(next, variable.type);
-        ctx.setVariable(id, next);
-        detail = `${variableName(graph, id)} = ${String(next)}`;
-        break;
-      }
-      case "delay": {
-        const ms = Math.max(0, Number(node.state.durationMs ?? 300));
-        if (ctx.wait) await ctx.wait(ms);
-        detail = `wait ${ms}ms`;
-        break;
-      }
-      case "navigate":
-        ctx.navigate(String(node.state.target ?? ""), String(node.state.transition ?? "fade"));
-        detail = `navigate ${node.state.target}`;
-        break;
-      case "showFeedback": {
-        const message = String(node.state.message ?? "");
-        if (node.state.kind === "dialog") ctx.dialog(message);
-        else ctx.snackbar(message);
-        detail = `feedback: ${message}`;
-        break;
-      }
-      case "controlMedia":
-        ctx.controlMedia(String(node.state.widgetId ?? ""), String(node.state.command ?? "toggle"));
-        detail = `media ${node.state.command}`;
-        break;
-      case "mutateWidget":
-        ctx.mutateWidget(String(node.state.widgetId ?? ""), String(node.state.action ?? "show"), value);
-        detail = `widget ${node.state.action}`;
-        break;
+      case "controlMedia": ctx.controlMedia(action.widgetId, action.command); break;
+      case "mutateWidget": ctx.mutateWidget(action.widgetId, action.action, action.value); break;
+      default: break;
     }
-    steps.push({ nodeId: node.id, type: node.type, detail });
-    for (const wire of graph.connections.filter((c) => c.from === node.id && c.fromPort === outgoing))
-      queue.push({ nodeId: wire.to, port: wire.toPort === "value" ? "value" : "next", value });
   }
-  return steps;
+  return steps.map(({ nodeId, type, detail }) => ({ nodeId, type, detail }));
 }
 
 /* ---------- natural-language spec for the prompt ---------- */

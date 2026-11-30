@@ -1,43 +1,19 @@
-/* Adapter between the canvas and the compute core. It has the same synchronous signature as the
- * TypeScript implementation, so callers never need to know whether Rust is loaded. The WASM module
- * is initialised once at app boot; until then (and if it fails) the TypeScript core answers. */
+/* Adapter between the canvas and the compute core. Same synchronous signature as the TypeScript
+ * implementation, so callers never need to know whether Rust is loaded. */
 
 import { ThumbnailInput, buildThumbnailSvg } from "./thumbnailCore";
+import { getComputeModule, initComputeWasm, usingRustCore } from "./wasmCompute";
 
-type Module = {
-  thumbnail_svg: (json: string) => string;
-  default?: () => Promise<unknown>;
-};
-
-let wasmFn: ((json: string) => string) | null = null;
-let initPromise: Promise<void> | null = null;
-
-/** Called from the app shell as early as possible; safe to call repeatedly. */
 export function initThumbnailWasm(): Promise<void> {
-  if (!initPromise) {
-    initPromise = (async () => {
-      if (typeof window === "undefined") return;
-      try {
-        const mod: Module = await import("./wasm/pkg/m3e_core.js");
-        if (mod.default) await mod.default();
-        wasmFn = mod.thumbnail_svg;
-      } catch {
-        /* offline, old browser, or Rust not installed here: the TS core takes over */
-        wasmFn = null;
-      }
-    })();
-  }
-  return initPromise;
+  return initComputeWasm();
 }
-
-/** Whether the Rust core is serving the calls (shown in the event log / debugger). */
-export const usingRustCore = () => wasmFn !== null;
+export { usingRustCore };
 
 export function thumbnailSvg(input: ThumbnailInput): string {
-  const json = JSON.stringify(input);
-  if (wasmFn) {
+  const mod = getComputeModule();
+  if (mod?.thumbnail_svg) {
     try {
-      return wasmFn(json);
+      return mod.thumbnail_svg(JSON.stringify(input));
     } catch {
       /* a broken module must never blank the dashboard */
     }

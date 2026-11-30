@@ -3,6 +3,7 @@
 //! computed in TypeScript and passed in as JSON, so this stays a drop-in replacement.
 
 use serde::Deserialize;
+use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
 const PHONE_W: f64 = 412.0;
@@ -140,6 +141,277 @@ pub fn thumbnail_svg(input_json: &str) -> String {
     }
 }
 
+/* ---------- app event logic planner (slice 2) ---------- */
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+#[derive(Debug, Deserialize, Clone)]
+struct Variable {
+    id: String,
+    name: String,
+    #[serde(rename = "type", default)]
+    kind: String,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct LogicNode {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    state: HashMap<String, Value>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct Wire {
+    from: String,
+    #[serde(rename = "fromPort")]
+    from_port: String,
+    to: String,
+    #[serde(rename = "toPort")]
+    to_port: String,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct LogicGraphInput {
+    nodes: Vec<LogicNode>,
+    connections: Vec<Wire>,
+    variables: Vec<Variable>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct LogicEventInput {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(rename = "widgetId", default)]
+    widget_id: Option<String>,
+    #[serde(rename = "frameId", default)]
+    frame_id: Option<String>,
+    #[serde(default)]
+    value: Option<Value>,
+}
+
+/// JavaScript's String(value) for the JSON values the canvas stores.
+fn js_string(value: Option<&Value>) -> String {
+    match value {
+        None => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) => "null".into(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn js_bool(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) != 0.0,
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(_) => true,
+    }
+}
+
+fn js_number(value: Option<&Value>) -> f64 {
+    match value {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(Value::Bool(b)) => {
+            if *b { 1.0 } else { 0.0 }
+        }
+        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+fn state<'a>(node: &'a LogicNode, key: &str) -> Option<&'a Value> {
+    node.state.get(key)
+}
+
+fn trigger_event(kind: &str) -> Option<&'static str> {
+    match kind {
+        "onTap" => Some("tap"),
+        "onScreenLoad" => Some("screenLoad"),
+        "onValueChange" => Some("valueChange"),
+        "onMediaComplete" => Some("mediaComplete"),
+        _ => None,
+    }
+}
+
+fn compare_values(left: &str, op: &str, right: &str) -> bool {
+    match op {
+        "!=" => left != right,
+        ">" => js_number(Some(&Value::String(left.into()))) > js_number(Some(&Value::String(right.into()))),
+        "<" => js_number(Some(&Value::String(left.into()))) < js_number(Some(&Value::String(right.into()))),
+        "contains" => left.contains(right),
+        "isEmpty" => left.trim().is_empty(),
+        _ => left == right,
+    }
+}
+
+/// Walks the graph and returns the ordered steps with the actions the UI runtime must apply.
+/// Side effects stay in TypeScript; this function is pure and deterministic.
+#[wasm_bindgen]
+pub fn plan_logic(graph_json: &str, event_json: &str, variables_json: &str) -> String {
+    let graph: LogicGraphInput = match serde_json::from_str(graph_json) {
+        Ok(g) => g,
+        Err(_) => return "[]".into(),
+    };
+    let event: LogicEventInput = match serde_json::from_str(event_json) {
+        Ok(e) => e,
+        Err(_) => return "[]".into(),
+    };
+    let mut variables: HashMap<String, Value> = serde_json::from_str(variables_json).unwrap_or_default();
+
+    let name_of = |id: &str| -> String {
+        graph
+            .variables
+            .iter()
+            .find(|v| v.id == id)
+            .map(|v| v.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
+    let read = |vars: &HashMap<String, Value>, id: &str| -> Option<Value> {
+        vars.get(id).cloned().or_else(|| vars.get(&name_of(id)).cloned())
+    };
+
+    let starts: Vec<String> = graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            if trigger_event(&node.kind) != Some(event.kind.as_str()) {
+                return false;
+            }
+            let target = js_string(state(node, "widgetId").or_else(|| state(node, "frameId")));
+            target.is_empty()
+                || event.widget_id.as_deref() == Some(target.as_str())
+                || event.frame_id.as_deref() == Some(target.as_str())
+        })
+        .map(|node| node.id.clone())
+        .collect();
+
+    let mut queue: VecDeque<(String, String, Option<Value>)> = starts
+        .into_iter()
+        .map(|id| (id, "next".to_string(), event.value.clone()))
+        .collect();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut steps: Vec<Value> = Vec::new();
+
+    while let Some((node_id, port, value)) = queue.pop_front() {
+        let node = match graph.nodes.iter().find(|n| n.id == node_id) {
+            Some(n) => n,
+            None => continue,
+        };
+        let visit_key = format!("{}:{}", node.id, port);
+        if !visited.insert(visit_key) {
+            continue;
+        }
+        let mut outgoing = if port == "value" { "value" } else { "next" };
+        let mut detail = String::new();
+        let mut action: Value = json!({"kind": "none"});
+
+        match node.kind.as_str() {
+            "onTap" | "onScreenLoad" | "onMediaComplete" => {
+                detail = format!("{} → {}", node.kind, port);
+            }
+            "onValueChange" => {
+                detail = format!("value {}", js_string(value.as_ref()));
+            }
+            "ifCondition" => {
+                let id = js_string(state(node, "variableId"));
+                let variable = name_of(&id);
+                let left = value
+                    .clone()
+                    .or_else(|| read(&variables, &id))
+                    .unwrap_or(Value::String(String::new()));
+                let op = js_string(state(node, "op"));
+                let op = if op.is_empty() { "==".to_string() } else { op };
+                let right = js_string(state(node, "compare"));
+                let left_text = js_string(Some(&left));
+                let result = compare_values(&left_text, &op, &right);
+                outgoing = if result { "true" } else { "false" };
+                detail = format!("{} {} {} → {}", variable, op, right, outgoing);
+            }
+            "setVariable" => {
+                let id = js_string(state(node, "variableId"));
+                let current = read(&variables, &id);
+                let kind = js_string(state(node, "action"));
+                let next: Value = match kind.as_str() {
+                    "toggle" => Value::Bool(!js_bool(current.as_ref())),
+                    "increment" => json!(js_number(current.as_ref()) + 1.0),
+                    "decrement" => json!(js_number(current.as_ref()) - 1.0),
+                    _ => {
+                        let text = js_string(state(node, "value"));
+                        let var_type = graph
+                            .variables
+                            .iter()
+                            .find(|v| v.id == id)
+                            .map(|v| v.kind.as_str())
+                            .unwrap_or("string");
+                        match var_type {
+                            "boolean" => Value::Bool(text == "true"),
+                            "number" => json!(text.parse::<f64>().unwrap_or(0.0)),
+                            _ => Value::String(text),
+                        }
+                    }
+                };
+                variables.insert(id.clone(), next.clone());
+                action = json!({"kind": "setVariable", "id": id, "value": next});
+                detail = format!("{} = {}", name_of(&id), js_string(Some(&next)));
+            }
+            "delay" => {
+                let raw = js_number(state(node, "durationMs"));
+                let ms = if raw <= 0.0 { 0 } else { raw as u64 };
+                action = json!({"kind": "wait", "ms": ms});
+                detail = format!("wait {}ms", ms);
+            }
+            "navigate" => {
+                let target = js_string(state(node, "target"));
+                let transition = js_string(state(node, "transition"));
+                let transition = if transition.is_empty() { "fade".to_string() } else { transition };
+                action = json!({"kind": "navigate", "target": target, "transition": transition});
+                detail = format!("navigate {}", js_string(state(node, "target")));
+            }
+            "showFeedback" => {
+                let message = js_string(state(node, "message"));
+                let dialog = js_string(state(node, "kind")) == "dialog";
+                action = json!({"kind": "feedback", "message": message, "dialog": dialog});
+                detail = format!("feedback: {}", js_string(state(node, "message")));
+            }
+            "controlMedia" => {
+                let widget_id = js_string(state(node, "widgetId"));
+                let command = js_string(state(node, "command"));
+                let command = if command.is_empty() { "toggle".to_string() } else { command };
+                action = json!({"kind": "controlMedia", "widgetId": widget_id, "command": command});
+                detail = format!("media {}", js_string(state(node, "command")));
+            }
+            "mutateWidget" => {
+                let widget_id = js_string(state(node, "widgetId"));
+                let mutation = js_string(state(node, "action"));
+                let mutation = if mutation.is_empty() { "show".to_string() } else { mutation };
+                action = json!({
+                    "kind": "mutateWidget",
+                    "widgetId": widget_id,
+                    "action": mutation,
+                    "value": value,
+                });
+                detail = format!("widget {}", js_string(state(node, "action")));
+            }
+            _ => {}
+        }
+        steps.push(json!({
+            "nodeId": node.id,
+            "type": node.kind,
+            "detail": detail,
+            "action": action,
+        }));
+        for wire in graph.connections.iter().filter(|w| w.from == node.id && w.from_port == outgoing) {
+            let next_port = if wire.to_port == "value" { "value" } else { "next" };
+            queue.push((wire.to.clone(), next_port.to_string(), value.clone()));
+        }
+    }
+    serde_json::to_string(&steps).unwrap_or_else(|_| "[]".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +432,24 @@ mod tests {
         let svg = thumbnail_svg(json);
         assert!(svg.contains("stroke=\"#CAC4D0\""));
         assert!(svg.contains("fill=\"#6750A4\" opacity=\"1\""));
+    }
+
+    #[test]
+    fn a_tap_walks_the_wired_chain() {
+        let graph = r##"{"version":1,"variables":[{"id":"v1","name":"cartCount","type":"number","initialValue":0}],"nodes":[{"id":"tap","type":"onTap","x":0,"y":0,"state":{"widgetId":"btn"}},{"id":"set","type":"setVariable","x":1,"y":0,"state":{"variableId":"v1","action":"increment","value":"1"}},{"id":"nav","type":"navigate","x":2,"y":0,"state":{"target":"home","transition":"fade"}}],"connections":[{"id":"a","from":"tap","fromPort":"next","to":"set","toPort":"event"},{"id":"b","from":"set","fromPort":"next","to":"nav","toPort":"event"}]}"##;
+        let event = r##"{"type":"tap","widgetId":"btn"}"##;
+        let steps: Value = serde_json::from_str(&plan_logic(graph, event, r##"{"v1":0}"##)).unwrap();
+        let steps = steps.as_array().unwrap();
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0]["nodeId"], "tap");
+        assert_eq!(steps[1]["action"]["kind"], "setVariable");
+        assert_eq!(steps[2]["action"]["kind"], "navigate");
+        assert_eq!(steps[2]["action"]["target"], "home");
+    }
+
+    #[test]
+    fn a_trigger_bound_to_another_widget_does_not_fire() {
+        let graph = r##"{"version":1,"variables":[],"nodes":[{"id":"tap","type":"onTap","x":0,"y":0,"state":{"widgetId":"btn"}}],"connections":[]}"##;
+        assert_eq!(plan_logic(graph, r##"{"type":"tap","widgetId":"other"}"##, "{}"), "[]");
     }
 }
